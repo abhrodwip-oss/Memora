@@ -1,0 +1,65 @@
+// Molecular memristor - behavioural Verilog-A model for Cadence Spectre
+// Bipolar, threshold-switched, non-volatile, analog state variable x in [0,1]
+//   x = 0 -> high resistance state (HRS, Roff)
+//   x = 1 -> low  resistance state (LRS, Ron)
+//   V(p,n) >  +Vset    -> x rises  (SET)
+//   V(p,n) <  -Vreset  -> x falls  (RESET)
+// The (1-x) and x factors keep x inside [0,1] without hard clamps (good for convergence).
+//
+// The state lives on an internal node "x" (2 F capacitor: V(x) = x), so Spectre
+// integrates it and no self-referencing idt() is needed.
+//
+// NOTE: generic phenomenological model. Calibrate Ron, Roff, Vset, Vreset, ks, kr
+// against the paper's SI / measured I-V data before trusting absolute numbers.
+
+`include "constants.vams"
+`include "disciplines.vams"
+
+module memristor (p, n);
+    inout p, n;
+    electrical p, n;
+    electrical x;                                   // internal state node
+
+    // ---- parameters ----
+    parameter real Ron    = 1k      from (0:inf);   // LRS resistance [ohm]
+    parameter real Roff   = 100k    from (0:inf);   // HRS resistance [ohm]
+    parameter real Vset   = 0.4     from (0:inf);   // SET threshold [V]
+    parameter real Vreset = 0.4    from (0:inf);   // RESET threshold magnitude [V]
+    parameter real Vs     = 0.02    from (0:inf);   // threshold smoothing width [V]
+    parameter real ks     = 1e7;                    // SET  rate [1/s]
+    parameter real kr     = 1e7;                    // RESET rate [1/s]
+    parameter real x0     = 0.0     from [0:1];     // initial state
+    parameter real alpha  = 0.0;                    // optional I-V nonlinearity [1/V^2]; 0 = ohmic
+
+    real v, xc, G, Gon, Goff, setT, rstT, dxdt;
+
+    analog begin
+        v    = V(p, n);
+        Gon  = 1.0 / Ron;
+        Goff = 1.0 / Roff;
+
+        // keep the state used in the equations inside [0,1]
+        xc   = V(x);
+        if (xc < 0.0) xc = 0.0;
+        if (xc > 1.0) xc = 1.0;
+
+        // smooth threshold functions, 0..1
+        setT = 0.5 * (1.0 + tanh(( v - Vset  ) / Vs));
+        rstT = 0.5 * (1.0 + tanh((-v - Vreset) / Vs));
+
+        // state equation
+        dxdt = ks * setT * (1.0 - xc) - kr * rstT * xc;
+
+        // conductance interpolates between HRS and LRS
+        G = Goff + (Gon - Goff) * xc;
+
+        // terminal current
+        I(p, n) <+ G * v * (1.0 + alpha * v * v);
+
+        // state node: fixed to x0 for DC / initial condition, integrates in transient
+        if (analysis("static") || analysis("ic"))
+            V(x) <+ x0;
+        else
+            I(x) <+ ddt(V(x)) - dxdt;
+    end
+endmodule
